@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>JSONL 校对阅读渲染器</title>
+  <style>
+    body{font-family: Inter, system-ui, -apple-system, "Helvetica Neue", Arial; padding:18px; background:#f7fafc; color:#111}
+    .toolbar{display:flex;gap:12px;align-items:center;margin-bottom:12px}
+    input[type=file]{display:block}
+    .record{background:white;border-radius:8px;padding:12px;margin-bottom:10px;box-shadow:0 2px 6px rgba(10,10,10,.06)}
+    .meta{font-size:13px;color:#555;margin-bottom:8px}
+    .text-row{display:flex;gap:12px}
+    .col{flex:1;min-width:0}
+    .box{padding:10px;border-radius:6px;background:#fff;border:1px solid #eee;min-height:72px;white-space:pre-wrap;overflow:auto}
+    .diff-added{background:rgba(95,205,128,.3);border-radius:2px}
+    .diff-removed{background:rgba(255,99,99,.3);text-decoration:line-through;border-radius:2px}
+    .controls{display:flex;gap:8px;margin-left:auto}
+    button{padding:6px 10px;border-radius:6px;border:1px solid #ddd;background:#fff;cursor:pointer}
+    .small{font-size:13px;padding:4px 8px}
+    summary{cursor:pointer}
+    .tag{display:inline-block;padding:2px 6px;border-radius:999px;background:#eef2ff;color:#3730a3;font-size:12px;margin-right:6px}
+  </style>
+</head>
+<body>
+  <h2>JSONL 校对阅读渲染器</h2>
+  <div class="toolbar">
+    <label class="tag">支持格式：每行一个 JSON（.jsonl）</label>
+    <input id="file" type="file" accept=".jsonl,.txt,.json" />
+    <div class="controls">
+      <button id="expandAll" class="small">全部展开</button>
+      <button id="collapseAll" class="small">全部折叠</button>
+      <button id="exportCorrected" class="small">导出 corrected.jsonl</button>
+    </div>
+  </div>
+  <div id="list"></div>
+
+<script>
+// 读取文件并解析为 JSONL（每行一个 JSON）
+function parseJSONL(text){
+  const lines = text.split(/\r?\n/).filter(Boolean);
+  const out = [];
+  for(const [i,l] of lines.entries()){
+    try{
+      out.push(JSON.parse(l));
+    }catch(e){
+      out.push({__parse_error:true, raw:l, line:i+1, error:e.message});
+    }
+  }
+  return out;
+}
+
+// 简单字符级 LCS diff，用于高亮差异（不会拆分汉字）
+function diffHighlight(a,b){
+  // build LCS table
+  const n=a.length, m=b.length;
+  const dp = Array.from({length:n+1}, ()=> Array(m+1).fill(0));
+  for(let i=n-1;i>=0;i--){
+    for(let j=m-1;j>=0;j--){
+      if(a[i]===b[j]) dp[i][j]=dp[i+1][j+1]+1;
+      else dp[i][j]=Math.max(dp[i+1][j], dp[i][j+1]);
+    }
+  }
+  // reconstruct
+  let i=0,j=0; let outA='', outB='';
+  while(i<n || j<m){
+    if(i<n && j<m && a[i]===b[j]){
+      outA+=escapeHTML(a[i]); outB+=escapeHTML(b[j]); i++;j++; 
+    } else if(j<m && (i===n || dp[i][j+1] >= dp[i+1][j])){
+      // added in b
+      outB += '<span class="diff-added">'+escapeHTML(b[j])+'</span>'; j++;
+    } else if(i<n){
+      outA += '<span class="diff-removed">'+escapeHTML(a[i])+'</span>'; i++;
+    }
+  }
+  return {a:outA, b:outB};
+}
+
+function escapeHTML(s){
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function renderRecords(records){
+  const list = document.getElementById('list'); list.innerHTML='';
+  records.forEach((rec, idx) =>{
+    const div = document.createElement('div'); div.className='record';
+    const meta = document.createElement('div'); meta.className='meta';
+    meta.innerHTML = `<strong>#${idx+1}</strong> ${rec.title ? escapeHTML(rec.title):''} ` +
+      `<span style="margin-left:8px">${rec.has_error?'<em style=\"color:#b91c1c\">含错误</em>':'无错误'}</span>` +
+      `${rec.__parse_error?'<span style="color:#999;margin-left:8px">解析错误（第'+rec.line+'行）</span>':''}`;
+    div.appendChild(meta);
+
+    const details = document.createElement('details'); details.open=true;
+    // const details = document.createElement('details'); if(idx<10) details.open=true;
+    const summary = document.createElement('summary'); summary.textContent='查看/比较文本'; details.appendChild(summary);
+
+    const row = document.createElement('div'); row.className='text-row';
+    const col1 = document.createElement('div'); col1.className='col';
+    const col2 = document.createElement('div'); col2.className='col';
+    const box1 = document.createElement('div'); box1.className='box';
+    const box2 = document.createElement('div'); box2.className='box';
+
+    const original = rec.corrections && rec.corrections[0] && rec.corrections[0].original ? rec.corrections[0].original : (rec.content || rec.original || rec.raw || '');
+    const corrected = rec.corrections && rec.corrections[0] && rec.corrections[0].corrected ? rec.corrections[0].corrected : (rec.corrected || '');
+
+    if(rec.__parse_error){ box1.textContent = rec.raw; box2.textContent = '';} else {
+      const d = diffHighlight(String(original), String(corrected));
+      box1.innerHTML = '<div style="font-size:13px;color:#666;margin-bottom:6px">原文</div>' + d.a;
+      box2.innerHTML = '<div style="font-size:13px;color:#666;margin-bottom:6px">校正后</div>' + d.b;
+    }
+
+    col1.appendChild(box1); col2.appendChild(box2);
+    row.appendChild(col1); row.appendChild(col2);
+    details.appendChild(row);
+
+    // show diffs list
+    if(rec.corrections && rec.corrections[0] && rec.corrections[0].diffs){
+      const ul = document.createElement('div'); ul.style.marginTop='8px'; ul.style.color='#333';
+      ul.innerHTML = '<strong>变更摘要：</strong>' + rec.corrections[0].diffs.join(' ; ');
+      details.appendChild(ul);
+    }
+
+    div.appendChild(details);
+    list.appendChild(div);
+  });
+}
+
+// file handling
+const fileInput = document.getElementById('file');
+fileInput.addEventListener('change', async (e)=>{
+  const f = e.target.files[0]; if(!f) return;
+  const text = await f.text();
+  const recs = parseJSONL(text);
+  window._currentRecords = recs;
+  renderRecords(recs);
+});
+
+async function loadDefaultJSONL(){
+  try {
+    const resp = await fetch("./error_correction_report.jsonl");  // 只要文件在同目录即可
+    const text = await resp.text();
+    const recs = parseJSONL(text);
+    window._currentRecords = recs;
+    renderRecords(recs);
+  }catch(err){
+    console.error("加载 data.jsonl 失败:", err);
+  }
+}
+
+// controls
+document.getElementById('expandAll').addEventListener('click', ()=>{
+  document.querySelectorAll('details').forEach(d=>d.open=true);
+});
+document.getElementById('collapseAll').addEventListener('click', ()=>{
+  document.querySelectorAll('details').forEach(d=>d.open=false);
+});
+
+// export corrected.jsonl
+document.getElementById('exportCorrected').addEventListener('click', ()=>{
+  const recs = window._currentRecords || [];
+  const out = recs.map(r=>{
+    if(r.__parse_error) return JSON.stringify({raw:r.raw,line:r.line,parse_error:r.error});
+    // try to attach corrected text into a top-level field
+    const corrected = (r.corrections && r.corrections[0] && r.corrections[0].corrected) || r.corrected || null;
+    const copy = Object.assign({}, r);
+    if(corrected !== null) copy._extracted_corrected = corrected;
+    return JSON.stringify(copy);
+  }).join('\n');
+  const blob = new Blob([out], {type:'application/json'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href=url; a.download='corrected.jsonl'; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+});
+
+// 页面加载后自动读取固定 jsonl
+window.addEventListener("DOMContentLoaded", loadDefaultJSONL);
+</script>
+</body>
+</html>
